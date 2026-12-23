@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="de" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARES EMBER — Katastrophenroboter-Simulation</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./styles.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
+<style>
+  /* Nur für den file://-Hinweis nötig, damit die Seite nie leer bleibt. */
+  #file-warning[hidden] { display: none !important; }
+  #file-warning { margin: 2rem auto; max-width: 560px; padding: 1.25rem 1.5rem; border: 2px solid #f7b500; border-radius: 12px; font-family: system-ui, sans-serif; background: #12161e; color: #edf2f7; }
+  #file-warning code { background: #0d1117; padding: 0.15em 0.4em; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div id="file-warning" hidden>
+  <h1>ARES EMBER — lokaler Server nötig</h1>
+  <p>Diese 3D-App lädt ihre Module über ES-Importe. Browser sperren das beim direkten Öffnen per <code>file://</code> aus Sicherheitsgründen.</p>
+  <p>Bitte im Projektordner starten:</p>
+  <p><code>python3 -m http.server 8000</code></p>
+  <p>Danach <code>http://127.0.0.1:8000/</code> im Browser öffnen.</p>
+</div>
+
+<div id="app" hidden>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">AE</div>
+      <div>
+        <h1>ARES EMBER</h1>
+        <p>Disaster Rescue Hexapod · Robotics Test Interface</p>
+      </div>
+    </div>
+    <nav class="quick-demos" aria-label="Demo-Momente">
+      <button type="button" class="btn quick" id="quick-walk">▶ Tripod Walk</button>
+      <button type="button" class="btn quick" id="quick-scan">◎ Lidar / Thermal Scan</button>
+      <button type="button" class="btn quick" id="quick-grab">⬢ Grab Debris</button>
+      <button type="button" class="btn quick" id="quick-drone">✈ Launch Drone</button>
+      <button type="button" class="btn quick danger-outline" id="quick-failure">⚠ Failure Test</button>
+    </nav>
+    <div class="top-right">
+      <span class="mode-pill" id="mode-label" aria-live="polite">Standby</span>
+      <button type="button" class="btn" id="btn-theme-toggle" aria-label="Hell- oder Dunkelmodus umschalten">Theme: Dark</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel panel-left" id="controls-panel" aria-label="Robotersteuerung">
+      <details open>
+        <summary>1 · Robot State</summary>
+        <div class="section-body">
+          <div class="btn-grid">
+            <button type="button" class="btn" id="btn-reset">Reset Simulation</button>
+            <button type="button" class="btn" id="btn-zero">Zero Pose</button>
+            <button type="button" class="btn" id="btn-reboot">Reboot Systems</button>
+            <button type="button" class="btn" id="btn-stabilize" disabled>Auto Stabilize</button>
+          </div>
+          <button type="button" class="btn danger" id="btn-emergency">Emergency Shutdown</button>
+          <label class="toggle"><input type="checkbox" id="tgl-auto"> Autonomous Mode</label>
+          <label class="toggle"><input type="checkbox" id="tgl-debug"> Show Debug Frames</label>
+          <label class="toggle"><input type="checkbox" id="tgl-wireframe"> Show Wireframe</label>
+          <label class="toggle"><input type="checkbox" id="tgl-cones" checked> Show Sensor Cones</label>
+        </div>
+      </details>
+
+      <details open>
+        <summary>2 · Body Controls</summary>
+        <div class="section-body">
+          <div class="slider-row"><label for="in-body-height">Body Height</label><output id="out-body-height">0.65 m</output></div>
+          <input type="range" id="in-body-height" min="0.25" max="1.1" step="0.01" value="0.65">
+          <div class="slider-row"><label for="in-body-yaw">Body Yaw</label><output id="out-body-yaw">0°</output></div>
+          <input type="range" id="in-body-yaw" min="-180" max="180" step="1" value="0">
+          <div class="slider-row"><label for="in-body-pitch">Body Pitch</label><output id="out-body-pitch">0°</output></div>
+          <input type="range" id="in-body-pitch" min="-30" max="30" step="1" value="0">
+          <div class="slider-row"><label for="in-body-roll">Body Roll</label><output id="out-body-roll">0°</output></div>
+          <input type="range" id="in-body-roll" min="-30" max="30" step="1" value="0">
+          <div class="btn-col">
+            <button type="button" class="btn pose-btn" id="btn-pose-low">Low Crawl Pose</button>
+            <button type="button" class="btn pose-btn" id="btn-pose-high">High Clearance Pose</button>
+            <button type="button" class="btn pose-btn" id="btn-pose-stable">Stable Rescue Pose</button>
+          </div>
+        </div>
+      </details>
+
+      <details open>
+        <summary>3 · Locomotion</summary>
+        <div class="section-body">
+          <div class="btn-col">
+            <button type="button" class="btn" id="btn-walk-start" aria-pressed="false">Start Walk Cycle</button>
+            <button type="button" class="btn" id="btn-walk-stop">Stop Walk Cycle</button>
+            <button type="button" class="btn" id="btn-crawl" aria-pressed="false">Crawl Forward</button>
+            <button type="button" class="btn" id="btn-rotate" aria-pressed="false">Rotate In Place</button>
+            <button type="button" class="btn" id="btn-climb" aria-pressed="false">Obstacle Climb Demo</button>
+          </div>
+          <div class="slider-row"><label for="in-walk-speed">Walk Speed</label><output id="out-walk-speed">55%</output></div>
+          <input type="range" id="in-walk-speed" min="0" max="100" step="1" value="55">
+          <div class="slider-row"><label for="in-step-height">Step Height</label><output id="out-step-height">35%</output></div>
+          <input type="range" id="in-step-height" min="0" max="100" step="1" value="35">
+        </div>
+      </details>
+
+      <details open>
+        <summary>4 · Individual Leg Control</summary>
+        <div class="section-body">
+          <div class="slider-row"><label for="sel-leg">Leg</label></div>
+          <select id="sel-leg">
+            <option value="FL">Front Left (FL)</option>
+            <option value="ML" selected>Middle Left (ML)</option>
+            <option value="RL">Rear Left (RL)</option>
+            <option value="FR">Front Right (FR)</option>
+            <option value="MR">Middle Right (MR)</option>
+            <option value="RR">Rear Right (RR)</option>
+          </select>
+          <div class="slider-row"><label for="in-leg-hip">Hip Rotation</label><output id="out-leg-hip">0°</output></div>
+          <input type="range" id="in-leg-hip" min="-60" max="60" step="1" value="0">
+          <div class="slider-row"><label for="in-leg-knee">Knee Bend</label><output id="out-leg-knee">-106°</output></div>
+          <input type="range" id="in-leg-knee" min="-120" max="60" step="1" value="-106">
+          <div class="slider-row"><label for="in-leg-ankle">Ankle Angle</label><output id="out-leg-ankle">10°</output></div>
+          <input type="range" id="in-leg-ankle" min="-60" max="60" step="1" value="10">
+          <div class="btn-grid">
+            <button type="button" class="btn" id="btn-leg-lift">Lift Foot</button>
+            <button type="button" class="btn" id="btn-leg-plant">Plant Foot</button>
+            <button type="button" class="btn" id="btn-leg-reset">Reset Leg</button>
+          </div>
+          <p class="hint" id="leg-status-text">ML: grounded</p>
+        </div>
+      </details>
+
+      <details open>
+        <summary>5 · Robotic Arm</summary>
+        <div class="section-body">
+          <div class="slider-row"><label for="in-arm-shoulder">Shoulder Angle</label><output id="out-arm-shoulder">52°</output></div>
+          <input type="range" id="in-arm-shoulder" min="-60" max="120" step="1" value="52">
+          <div class="slider-row"><label for="in-arm-elbow">Elbow Angle</label><output id="out-arm-elbow">38°</output></div>
+          <input type="range" id="in-arm-elbow" min="-120" max="120" step="1" value="38">
+          <div class="slider-row"><label for="in-arm-wrist">Wrist Rotation</label><output id="out-arm-wrist">-28°</output></div>
+          <input type="range" id="in-arm-wrist" min="-90" max="90" step="1" value="-28">
+          <div class="btn-grid">
+            <button type="button" class="btn" id="btn-claw-open" aria-pressed="false">Open Claw</button>
+            <button type="button" class="btn" id="btn-claw-close" aria-pressed="false">Close Claw</button>
+            <button type="button" class="btn" id="btn-grab">Grab Debris Demo</button>
+            <button type="button" class="btn" id="btn-release">Release Debris</button>
+          </div>
+          <p class="hint" id="arm-phase-text">Klaue bereit</p>
+        </div>
+      </details>
+
+      <details open>
+        <summary>6 · Sensors</summary>
+        <div class="section-body">
+          <div class="slider-row"><label for="in-head-yaw">Sensor Head Yaw</label><output id="out-head-yaw">0°</output></div>
+          <input type="range" id="in-head-yaw" min="-180" max="180" step="1" value="0">
+          <div class="slider-row"><label for="in-head-pitch">Sensor Head Pitch</label><output id="out-head-pitch">0°</output></div>
+          <input type="range" id="in-head-pitch" min="-60" max="60" step="1" value="0">
+          <div class="slider-row"><label for="in-mast">Camera Mast Height</label><output id="out-mast">0.90 m</output></div>
+          <input type="range" id="in-mast" min="0.1" max="1.6" step="0.05" value="0.9">
+          <label class="toggle"><input type="checkbox" id="tgl-lidar"> Lidar Scan</label>
+          <label class="toggle"><input type="checkbox" id="tgl-thermal"> Thermal Scan</label>
+          <label class="toggle"><input type="checkbox" id="tgl-light"> Search Light</label>
+          <div class="btn-grid">
+            <button type="button" class="btn" id="btn-scan">Survivor Scan</button>
+            <button type="button" class="btn" id="btn-mark" aria-pressed="false">Mark Target</button>
+          </div>
+        </div>
+      </details>
+
+      <details open>
+        <summary>7 · Scout Drone</summary>
+        <div class="section-body">
+          <div class="btn-grid">
+            <button type="button" class="btn" id="btn-drone-launch">Launch Drone</button>
+            <button type="button" class="btn" id="btn-drone-recall">Recall Drone</button>
+          </div>
+          <label class="toggle"><input type="checkbox" id="tgl-drone-feed"> Drone Camera Feed</label>
+          <div class="slider-row"><label for="in-drone-radius">Drone Orbit Radius</label><output id="out-drone-radius">2.4 m</output></div>
+          <input type="range" id="in-drone-radius" min="0.8" max="4" step="0.1" value="2.4">
+          <p class="hint" id="drone-status-text">Drone: DOCKED</p>
+        </div>
+      </details>
+
+      <details open>
+        <summary>8 · Mission Presets</summary>
+        <div class="section-body btn-col">
+          <button type="button" class="btn mission-btn" data-mission="Tunnel Inspection">Mission: Tunnel Inspection</button>
+          <button type="button" class="btn mission-btn" data-mission="Collapsed Warehouse">Mission: Collapsed Warehouse</button>
+          <button type="button" class="btn mission-btn" data-mission="Survivor Search">Mission: Survivor Search</button>
+          <button type="button" class="btn mission-btn" data-mission="Debris Removal">Mission: Debris Removal</button>
+          <button type="button" class="btn mission-btn danger-outline" data-mission="System Failure Test">Mission: System Failure Test</button>
+        </div>
+      </details>
+    </aside>
+
+    <section class="center-col">
+      <div class="viewport-wrap">
+        <div id="viewport" role="application" aria-label="3D Ansicht ARES EMBER"></div>
+        <div class="viewport-hint">Ziehen: Orbit · Scroll: Zoom · Rechts ziehen: Pan</div>
+        <div id="scan-overlay" hidden>
+          <div class="scan-label">SURVIVOR SCAN <span id="scan-pct">0%</span></div>
+          <div class="scan-bar"><div id="scan-bar-fill"></div></div>
+        </div>
+        <div id="drone-pip" hidden>
+          <canvas id="pip-canvas" width="220" height="140"></canvas>
+          <div class="pip-label">DRONE CAM</div>
+          <div class="pip-cross" aria-hidden="true"></div>
+        </div>
+      </div>
+      <nav class="mobile-tabs" aria-label="Bereiche">
+        <button type="button" class="btn" data-scroll-target="controls-panel">Controls</button>
+        <button type="button" class="btn" data-scroll-target="telemetry-panel">Telemetry</button>
+        <button type="button" class="btn" data-scroll-target="log-section">Log</button>
+      </nav>
+    </section>
+
+    <aside class="panel panel-right" id="telemetry-panel" aria-label="Telemetrie">
+      <section class="tele-section">
+        <h2>System Status</h2>
+        <dl class="tele-list">
+          <div><dt>Power level</dt><dd id="tel-power">96%</dd></div>
+          <div><dt>Motor temperature</dt><dd id="tel-temp">41°C</dd></div>
+          <div><dt>Hydraulic pressure</dt><dd id="tel-hydraulic">184 bar</dd></div>
+          <div><dt>CPU load</dt><dd id="tel-cpu">33%</dd></div>
+          <div><dt>Signal strength</dt><dd id="tel-signal">89%</dd></div>
+          <div><dt>Damage level</dt><dd id="tel-damage">0%</dd></div>
+          <div><dt>Current mode</dt><dd id="tel-mode">Standby</dd></div>
+        </dl>
+      </section>
+      <section class="tele-section">
+        <h2>Sensor Data</h2>
+        <dl class="tele-list">
+          <div><dt>Lidar</dt><dd id="tel-lidar">inactive</dd></div>
+          <div><dt>Thermal</dt><dd id="tel-thermal">inactive</dd></div>
+          <div><dt>Search light</dt><dd id="tel-light">inactive</dd></div>
+          <div><dt>Survivor probability</dt><dd id="tel-survivor">0%</dd></div>
+          <div><dt>Distance to target</dt><dd id="tel-dist">0.0 m</dd></div>
+          <div><dt>Obstacle density</dt><dd id="tel-obstacle">32%</dd></div>
+        </dl>
+      </section>
+      <section class="tele-section">
+        <h2>Leg Status</h2>
+        <ul class="leg-status-list" id="leg-status-list">
+          <li data-leg="FL">FL — grounded</li>
+          <li data-leg="ML">ML — grounded</li>
+          <li data-leg="RL">RL — grounded</li>
+          <li data-leg="FR">FR — grounded</li>
+          <li data-leg="MR">MR — grounded</li>
+          <li data-leg="RR">RR — grounded</li>
+        </ul>
+      </section>
+      <section class="tele-section">
+        <h2>Mini Map</h2>
+        <canvas id="minimap" width="260" height="190" aria-label="2D Karte der Umgebung"></canvas>
+      </section>
+      <section class="tele-section" id="log-section">
+        <h2>Mission Log</h2>
+        <ul class="mission-log" id="mission-log"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="bottombar">
+    <div class="bottom-item"><span class="bottom-label">Befehl</span><strong id="command-text">Bereit</strong></div>
+    <div class="bottom-item bottom-center"><span class="bottom-label">Log</span><span id="bottom-log">—</span></div>
+    <div class="bottom-item bottom-right"><span class="mono" id="bottom-clock">00:00</span></div>
+  </footer>
+</div>
+
+<script>
+  if (location.protocol === 'file:') {
+    document.getElementById('file-warning').hidden = false;
+  } else {
+    document.getElementById('app').hidden = false;
+    const s = document.createElement('script');
+    s.type = 'module';
+    s.src = './main.js';
+    document.body.appendChild(s);
+  }
+</script>
+</body>
+</html>
