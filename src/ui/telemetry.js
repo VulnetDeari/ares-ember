@@ -56,7 +56,8 @@ export function createTelemetry(state, refs) {
     const dx = state.robot.x - TARGET_POS.x;
     const dz = state.robot.z - TARGET_POS.z;
     tel.distToTarget = Math.hypot(dx, dz);
-    const dDebris = Math.hypot(state.robot.x - DEBRIS_HOME.x, state.robot.z - DEBRIS_HOME.z);
+    const debrisPos = refs.debris ? refs.debris.position : DEBRIS_HOME;
+    const dDebris = Math.hypot(state.robot.x - debrisPos.x, state.robot.z - debrisPos.z);
     tel.obstacleDensity = Math.round(Math.max(9, Math.min(68, 58 - Math.min(tel.distToTarget, dDebris + 2) * 6)));
 
     el.power.textContent = `${Math.round(tel.power)}%`;

@@ -73,11 +73,22 @@ export function bindControls(state, refs) {
     }
     for (const b of missionBtns) b.classList.toggle('active', b.dataset.mission === state.mission);
   }
+  // Kopf/Mast-Regler einzeln synchronisieren (Autonomous dreht den Kopf laufend;
+  // die Anzeige muss dem wirklichen Zustand folgen, nicht dem alten Daumenstand).
+  function syncHeadSliders() {
+    els['in-head-yaw'].value = state.sensors.headYaw;
+    els['in-head-pitch'].value = state.sensors.headPitch;
+    els['in-mast'].value = state.sensors.mastHeight;
+    out('in-head-yaw').textContent = `${Math.round(state.sensors.headYaw)}°`;
+    out('in-head-pitch').textContent = `${Math.round(state.sensors.headPitch)}°`;
+    out('in-mast').textContent = `${state.sensors.mastHeight.toFixed(2)} m`;
+  }
   function syncAll() {
     syncBodySliders();
     syncLegSliders();
     syncArmSliders();
     syncButtons();
+    syncHeadSliders();
     els['tgl-auto'].checked = state.autonomous;
     els['tgl-debug'].checked = state.showDebug;
     els['tgl-wireframe'].checked = state.showWireframe;
@@ -86,12 +97,6 @@ export function bindControls(state, refs) {
     els['tgl-thermal'].checked = state.sensors.thermal;
     els['tgl-light'].checked = state.sensors.searchLight;
     els['tgl-drone-feed'].checked = state.drone.cameraFeed;
-    els['in-head-yaw'].value = state.sensors.headYaw;
-    els['in-head-pitch'].value = state.sensors.headPitch;
-    els['in-mast'].value = state.sensors.mastHeight;
-    out('in-head-yaw').textContent = `${Math.round(state.sensors.headYaw)}°`;
-    out('in-head-pitch').textContent = `${Math.round(state.sensors.headPitch)}°`;
-    out('in-mast').textContent = `${state.sensors.mastHeight.toFixed(2)} m`;
     els['in-walk-speed'].value = Math.round(state.robot.walkSpeed * 100);
     els['in-step-height'].value = Math.round(state.robot.stepHeight * 100);
     out('in-walk-speed').textContent = `${Math.round(state.robot.walkSpeed * 100)}%`;
@@ -101,35 +106,53 @@ export function bindControls(state, refs) {
   }
 
   function on(id, event, fn) { els[id].addEventListener(event, fn); }
-  const slider = (id, fn) => on(id, 'input', (e) => { fn(parseFloat(e.target.value)); syncAll(); });
-  const toggle = (id, fn) => on(id, 'change', (e) => { fn(e.target.checked); syncAll(); });
+  // Mechanische Eingaben sind bei abgeschaltetem System gesperrt: Das System
+  // meldet „abgeschaltet“ und die Regler werden auf den Zustand zurückgesetzt,
+  // statt Körper/Beine/Arm/Kopf trotz Not-Aus zu bewegen.
+  const live = (what) => {
+    if (state.powered) return true;
+    addLog(state, `System abgeschaltet – ${what} nicht möglich`, 'warn');
+    syncAll();
+    return false;
+  };
+  const slider = (id, fn, guarded = false) => on(id, 'input', (e) => {
+    if (guarded && !live('Verstellung')) return;
+    fn(parseFloat(e.target.value));
+    syncAll();
+  });
+  const toggle = (id, fn, guarded = false) => on(id, 'change', (e) => {
+    if (guarded && !live('Schalter')) return;
+    fn(e.target.checked);
+    syncAll();
+  });
 
   // Sektion 1
   on('btn-reset', 'click', () => { refs.onReset(); syncAll(); });
-  on('btn-zero', 'click', () => { zeroPose(state); addLog(state, 'Zero Pose – Körperlage neutral, Beine zurückgesetzt'); syncAll(); });
+  on('btn-zero', 'click', () => { if (!live('Zero Pose')) return; zeroPose(state); addLog(state, 'Zero Pose – Körperlage neutral, Beine zurückgesetzt'); syncAll(); });
   on('btn-emergency', 'click', () => { emergencyShutdown(state, refs.drone); syncAll(); });
   on('btn-reboot', 'click', () => { rebootSystems(state); syncAll(); });
-  on('btn-stabilize', 'click', () => { stabilize(state, { env: refs.env }); syncAll(); });
-  toggle('tgl-auto', (v) => { state.autonomous = v; addLog(state, v ? 'Autonomous Mode aktiviert – Roboter läuft selbstständig' : 'Autonomous Mode deaktiviert'); });
+  on('btn-stabilize', 'click', () => { if (!live('Auto Stabilize')) return; stabilize(state, { env: refs.env }); syncAll(); });
+  toggle('tgl-auto', (v) => { state.autonomous = v; addLog(state, v ? 'Autonomous Mode aktiviert – Roboter läuft selbstständig' : 'Autonomous Mode deaktiviert'); }, true);
   toggle('tgl-debug', (v) => { state.showDebug = v; addLog(state, v ? 'Debug Frames sichtbar' : 'Debug Frames ausgeblendet'); });
   toggle('tgl-wireframe', (v) => { state.showWireframe = v; refs.materials.setWireframe(v); addLog(state, v ? 'Wireframe aktiviert' : 'Wireframe deaktiviert'); });
   toggle('tgl-cones', (v) => { state.showSensorCones = v; });
 
   // Sektion 2
-  slider('in-body-height', (v) => { state.body.height = v; });
-  slider('in-body-yaw', (v) => { state.body.yaw = v; });
-  slider('in-body-pitch', (v) => { state.body.pitch = v; });
-  slider('in-body-roll', (v) => { state.body.roll = v; });
+  slider('in-body-height', (v) => { state.body.height = v; }, true);
+  slider('in-body-yaw', (v) => { state.body.yaw = v; }, true);
+  slider('in-body-pitch', (v) => { state.body.pitch = v; }, true);
+  slider('in-body-roll', (v) => { state.body.roll = v; }, true);
   for (const [id, pose, label] of [
     ['btn-pose-low', POSES.low, 'Low Crawl Pose'],
     ['btn-pose-high', POSES.high, 'High Clearance Pose'],
     ['btn-pose-stable', POSES.stable, 'Stable Rescue Pose'],
   ]) {
-    on(id, 'click', () => { applyPose(state, pose); addLog(state, `${label} aktiv`); syncAll(); });
+    on(id, 'click', () => { if (!live(label)) return; applyPose(state, pose); addLog(state, `${label} aktiv`); syncAll(); });
   }
 
   // Sektion 3
   const setLoco = (loco, label) => () => {
+    if (loco !== 'idle' && !live('Fortbewegung')) return;
     state.robot.locomotion = loco;
     state.robot.walking = loco !== 'idle';
     if (loco !== 'climb') state.robot.climbT = -1;
@@ -138,9 +161,13 @@ export function bindControls(state, refs) {
   };
   on('btn-walk-start', 'click', setLoco('walk', 'Walk Cycle gestartet – Tripod-Gang aktiv'));
   on('btn-walk-stop', 'click', setLoco('idle', 'Walk Cycle gestoppt'));
-  on('btn-crawl', 'click', () => { applyPose(state, POSES.low); setLoco('crawl', 'Crawl Forward – Kriechen in niedriger Pose')(); });
+  on('btn-crawl', 'click', () => { if (!live('Crawl Forward')) return; applyPose(state, POSES.low); setLoco('crawl', 'Crawl Forward – Kriechen in niedriger Pose')(); });
   on('btn-rotate', 'click', setLoco('rotate', 'Rotate In Place – Drehung auf der Stelle'));
-  on('btn-climb', 'click', () => { startClimbDemo(state); syncAll(); });
+  on('btn-climb', 'click', () => { if (!live('Obstacle Climb Demo')) return; startClimbDemo(state); syncAll(); });
+  // Tempo- und Schritthöhen-Regler (waren ohne Verdrahtung: Thumb bewegte sich,
+  // an der Simulation änderte sich nichts). Prozent → Anteil 0..1.
+  slider('in-walk-speed', (v) => { state.robot.walkSpeed = v / 100; }, true);
+  slider('in-step-height', (v) => { state.robot.stepHeight = v / 100; }, true);
 
   // Sektion 4
   on('sel-leg', 'change', (e) => {
@@ -153,21 +180,24 @@ export function bindControls(state, refs) {
       const leg = state.legs[state.selectedLeg];
       leg.manual = true;
       leg[key] = v;
-    });
+    }, true);
   }
   on('btn-leg-lift', 'click', () => {
+    if (!live('Lift Foot')) return;
     const leg = state.legs[state.selectedLeg];
     leg.lifted = true; leg.manual = false;
     addLog(state, `Bein ${state.selectedLeg}: Fuß angehoben`);
     syncAll();
   });
   on('btn-leg-plant', 'click', () => {
+    if (!live('Plant Foot')) return;
     const leg = state.legs[state.selectedLeg];
     leg.lifted = false; leg.manual = false;
     addLog(state, `Bein ${state.selectedLeg}: Fuß gepflanzt`);
     syncAll();
   });
   on('btn-leg-reset', 'click', () => {
+    if (!live('Reset Leg')) return;
     const leg = state.legs[state.selectedLeg];
     leg.manual = false; leg.lifted = false;
     Object.assign(leg, LEG_DEFAULTS);
@@ -176,18 +206,19 @@ export function bindControls(state, refs) {
   });
 
   // Sektion 5
-  slider('in-arm-shoulder', (v) => { state.arm.shoulder = v; });
-  slider('in-arm-elbow', (v) => { state.arm.elbow = v; });
-  slider('in-arm-wrist', (v) => { state.arm.wrist = v; });
-  on('btn-claw-open', 'click', () => { state.arm.clawTarget = 1; addLog(state, 'Klaue geöffnet'); syncArmSliders(); });
-  on('btn-claw-close', 'click', () => { state.arm.clawTarget = 0; if (state.arm.grabbed) { /* hält das Stück bis Release */ } addLog(state, 'Klaue geschlossen'); syncArmSliders(); });
-  on('btn-grab', 'click', () => { if (prepareGrab(state, refs.debris)) addLog(state, 'Grab Debris Demo gestartet'); else addLog(state, 'Grab Debris Demo gesperrt – System ist abgeschaltet', 'warn'); syncArmSliders(); });
+  slider('in-arm-shoulder', (v) => { state.arm.shoulder = v; }, true);
+  slider('in-arm-elbow', (v) => { state.arm.elbow = v; }, true);
+  slider('in-arm-wrist', (v) => { state.arm.wrist = v; }, true);
+  on('btn-claw-open', 'click', () => { if (!live('Klaue')) return; state.arm.clawTarget = 1; addLog(state, 'Klaue geöffnet'); syncArmSliders(); });
+  on('btn-claw-close', 'click', () => { if (!live('Klaue')) return; state.arm.clawTarget = 0; if (state.arm.grabbed) { /* hält das Stück bis Release */ } addLog(state, 'Klaue geschlossen'); syncArmSliders(); });
+  on('btn-grab', 'click', () => { if (prepareGrab(state, refs.debris, refs.body)) addLog(state, 'Grab Debris Demo gestartet'); else if (!state.powered) addLog(state, 'Grab Debris Demo gesperrt – System ist abgeschaltet', 'warn'); syncArmSliders(); });
   on('btn-release', 'click', () => {
+    if (!live('Release Debris')) return;
     if (state.arm.grabbed || state.arm.grabDemo >= 0) {
       state.arm.grabbed = false;
       state.arm.grabDemo = -1;
       state.arm.clawTarget = 1;
-      if (refs.debris) refs.debris.position.y = 0.18;
+      // Höhe nicht anfassen: das Stück fällt in main.js unter Schwerkraft zu Boden.
       addLog(state, 'Trümmerstück losgelassen');
     } else {
       state.arm.clawTarget = 1;
@@ -197,14 +228,15 @@ export function bindControls(state, refs) {
   });
 
   // Sektion 6
-  slider('in-head-yaw', (v) => { state.sensors.headYaw = v; });
-  slider('in-head-pitch', (v) => { state.sensors.headPitch = v; });
-  slider('in-mast', (v) => { state.sensors.mastHeight = v; });
-  toggle('tgl-lidar', (v) => { state.sensors.lidar = v; addLog(state, v ? 'Lidar sweep started' : 'Lidar deaktiviert'); });
-  toggle('tgl-thermal', (v) => { state.sensors.thermal = v; addLog(state, v ? 'Thermal Scan aktiv – Wärmezeichen werden gesucht' : 'Thermal Scan deaktiviert'); });
-  toggle('tgl-light', (v) => { state.sensors.searchLight = v; addLog(state, v ? 'Search Light eingeschaltet' : 'Search Light ausgeschaltet'); });
-  on('btn-scan', 'click', () => { startSurvivorScan(state); syncAll(); });
+  slider('in-head-yaw', (v) => { state.sensors.headYaw = v; }, true);
+  slider('in-head-pitch', (v) => { state.sensors.headPitch = v; }, true);
+  slider('in-mast', (v) => { state.sensors.mastHeight = v; }, true);
+  toggle('tgl-lidar', (v) => { state.sensors.lidar = v; addLog(state, v ? 'Lidar sweep started' : 'Lidar deaktiviert'); }, true);
+  toggle('tgl-thermal', (v) => { state.sensors.thermal = v; addLog(state, v ? 'Thermal Scan aktiv – Wärmezeichen werden gesucht' : 'Thermal Scan deaktiviert'); }, true);
+  toggle('tgl-light', (v) => { state.sensors.searchLight = v; addLog(state, v ? 'Search Light eingeschaltet' : 'Search Light ausgeschaltet'); }, true);
+  on('btn-scan', 'click', () => { if (!live('Survivor Scan')) return; startSurvivorScan(state); syncAll(); });
   on('btn-mark', 'click', () => {
+    if (!live('Mark Target')) return;
     state.sensors.targetMarked = !state.sensors.targetMarked;
     addLog(state, state.sensors.targetMarked ? 'Target marked – Wärmeziel markiert' : 'Zielmarkierung entfernt');
     syncAll();
@@ -219,13 +251,14 @@ export function bindControls(state, refs) {
     if (refs.drone && refs.drone.recall(state)) addLog(state, 'Drone recall – Rückkehr zum Dock');
     else addLog(state, 'Drohne ist bereits angedockt');
   });
-  toggle('tgl-drone-feed', (v) => { state.drone.cameraFeed = v; addLog(state, v ? 'Drone Camera Feed aktiv' : 'Drone Camera Feed deaktiviert'); });
-  slider('in-drone-radius', (v) => { state.drone.orbitRadius = v; });
+  toggle('tgl-drone-feed', (v) => { state.drone.cameraFeed = v; addLog(state, v ? 'Drone Camera Feed aktiv' : 'Drone Camera Feed deaktiviert'); }, true);
+  slider('in-drone-radius', (v) => { state.drone.orbitRadius = v; }, true);
 
   // Sektion 8
   for (const b of missionBtns) {
     b.addEventListener('click', () => {
-      applyMission(state, b.dataset.mission, { env: refs.env, debris: refs.debris });
+      if (!live(`Mission ${b.dataset.mission}`)) return;
+      applyMission(state, b.dataset.mission, { env: refs.env, debris: refs.debris, body: refs.body });
       syncAll();
     });
   }
@@ -233,17 +266,18 @@ export function bindControls(state, refs) {
   // Schnell-Demos in der Top-Bar (dieselben 5 Wow-Momente, ohne Suchen)
   on('quick-walk', 'click', () => { setLoco('walk', 'Tripod Walk gestartet')(); });
   on('quick-scan', 'click', () => {
+    if (!live('Lidar/Thermal Scan')) return;
     state.sensors.lidar = true; state.sensors.thermal = true; state.sensors.searchLight = true;
     addLog(state, 'Lidar / Thermal Scan – Sensoren aktiv');
     syncAll();
   });
-  on('quick-grab', 'click', () => { if (prepareGrab(state, refs.debris)) addLog(state, 'Grab Debris Demo gestartet'); else addLog(state, 'Grab Debris Demo gesperrt – System ist abgeschaltet', 'warn'); syncArmSliders(); });
+  on('quick-grab', 'click', () => { if (prepareGrab(state, refs.debris, refs.body)) addLog(state, 'Grab Debris Demo gestartet'); else if (!state.powered) addLog(state, 'Grab Debris Demo gesperrt – System ist abgeschaltet', 'warn'); syncArmSliders(); });
   on('quick-drone', 'click', () => {
     if (refs.drone && refs.drone.launch(state)) addLog(state, 'Drone launched');
     else addLog(state, 'Drohne ist bereits unterwegs oder angedockt', 'warn');
   });
-  on('quick-failure', 'click', () => { applyMission(state, 'System Failure Test', { env: refs.env }); syncAll(); });
+  on('quick-failure', 'click', () => { if (!live('Failure Test')) return; applyMission(state, 'System Failure Test', { env: refs.env }); syncAll(); });
 
   syncAll();
-  return { syncAll, syncArmSliders, syncButtons, syncLegSliders };
+  return { syncAll, syncArmSliders, syncButtons, syncLegSliders, syncHeadSliders };
 }

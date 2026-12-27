@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { POSES, addLog } from './state.js';
 import { advanceGrabDemo, startGrabDemo } from './robot/arm.js';
 import { TARGET_POS, DEBRIS_HOME } from './environment.js';
@@ -26,26 +27,38 @@ export function startClimbDemo(state) {
   addLog(state, 'Obstacle Climb Demo gestartet – hohe Schritte über Hindernisse');
 }
 
-// Greif-Demo sicher starten: Fortbewegung stoppen und das Trümmerstück —
-// falls es nicht bereits im Greifbereich liegt — relativ zur aktuellen
-// Roboterpose (Position + Body-Yaw + Heading) vor den Arm legen. Dadurch
-// teleportiert der Block nie quer durch die Szene (z. B. nach Tripod Walk
-// oder beim zweiten Start nach dem Ablegen zur Seite).
-export function prepareGrab(state, debris) {
+// Greif-Demo sicher starten: Fortbewegung stoppen, Höhe/Neigung auf die stabile
+// Lage setzen (Body-Yaw bleibt die ECHTE Rumpflage inkl. gekoppelter Drehung) und
+// prüfen, ob das Stück am Greifpunkt DIESER Lage liegt. Das Stück wird niemals
+// teleportiert: Außer Reichweite (oder Rumpf dreht noch) wird abgelehnt.
+export function prepareGrab(state, debris, bodyGroup = null) {
   if (!state.powered) return false;
   state.robot.locomotion = 'idle';
   state.robot.walking = false;
   state.robot.climbT = -1;
+  // Höhe/Pitch/Roll gelten sofort; der Yaw bleibt unangetastet (die gekoppelte
+  // Drehung in robotBuilder führt ihn nach – ein sofortiges 0 vortäuschen war
+  // der Teleport-Bug bei Body-Yaw 90/135/180°).
+  state.body.height = POSES.stable.height;
+  state.body.pitch = POSES.stable.pitch;
+  state.body.roll = POSES.stable.roll;
   if (debris && !state.arm.grabbed) {
-    const totalYaw = (state.body.yaw + state.robot.heading) * Math.PI / 180;
+    const appliedYawRad = bodyGroup ? bodyGroup.rotation.y : state.body.yaw * Math.PI / 180;
+    const appliedDeg = appliedYawRad / Math.PI * 180;
+    const yawDiff = Math.abs(THREE.MathUtils.euclideanModulo(state.body.yaw - appliedDeg + 540, 360) - 180);
+    if (yawDiff > 2) {
+      addLog(state, 'Körper dreht noch – bitte warten, dann greifen', 'warn');
+      return false;
+    }
+    const totalYaw = appliedYawRad + state.robot.heading * Math.PI / 180;
     const cos = Math.cos(totalYaw);
     const sin = Math.sin(totalYaw);
     const gx = state.robot.x + DEBRIS_HOME.x * cos + DEBRIS_HOME.z * sin;
     const gz = state.robot.z - DEBRIS_HOME.x * sin + DEBRIS_HOME.z * cos;
     const dist = Math.hypot(debris.position.x - gx, debris.position.z - gz);
-    if (dist > 0.35) {
-      debris.position.set(gx, DEBRIS_HOME.y, gz);
-      debris.rotation.set(0, totalYaw, 0);
+    if (dist > 0.06) {
+      addLog(state, 'Trümmerstück außer Reichweite – bitte näher heranfahren', 'warn');
+      return false;
     }
   }
   return startGrabDemo(state);
@@ -117,10 +130,10 @@ export function applyMission(state, name, ctx = {}) {
       applyPose(state, POSES.stable);
       state.arm.clawOpen = 1;
       if (env) env.setZoneHighlight('debris');
-      if (prepareGrab(state, ctx.debris)) {
+      if (prepareGrab(state, ctx.debris, ctx.body || null)) {
         addLog(state, 'Mission Debris Removal – Greifarm fährt zum Trümmerstück');
       } else {
-        addLog(state, 'Mission Debris Removal gesperrt – System ist abgeschaltet', 'warn');
+        if (!state.powered) addLog(state, 'Mission Debris Removal gesperrt – System ist abgeschaltet', 'warn');
       }
       break;
     }

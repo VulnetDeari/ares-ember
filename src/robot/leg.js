@@ -2,11 +2,31 @@ import * as THREE from 'three';
 
 export const L1 = 0.62; // Oberschenkel
 export const L2 = 0.68; // Unterschenkel
+// Abstand Knöchel-Ursprung (Fußgruppe) zur Pad-Unterseite bei waagrechtem Fuß:
+// Pad-Mitte -0,045 m, halbe Höhe 0,0275 m. Die IK zielt auf Knöchel = Ziel + FOOT_DROP,
+// damit die Pad-Unterseite (nicht der Knöchel) auf dem Zielpunkt/Fußboden liegt.
+export const FOOT_DROP = 0.0725;
 
 const DEG = Math.PI / 180;
 const _footBody = new THREE.Vector3();
 const _rel = new THREE.Vector3();
 const _tmp = new THREE.Vector3();
+const _hipW = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _xa = new THREE.Vector3();
+const _ya = new THREE.Vector3();
+const _za = new THREE.Vector3();
+const _m4 = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _qDesired = new THREE.Quaternion();
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const _box = new THREE.Box3();
+
+// Tiefster Welt-Y-Punkt eines Teilbaums (gemeinsam für Bein- und Arm-Bodenbegrenzung).
+export function objectMinY(obj) {
+  _box.setFromObject(obj, true);
+  return _box.min.y;
+}
 
 // Ein parametrisches Bein, 6× instanziiert.
 // Hierarchie: leg_<ID> -> hipJoint -> upperLeg -> kneeJoint -> lowerLeg -> ankleJoint -> foot
@@ -101,6 +121,11 @@ export function createLeg(id, hipPos, neutralFoot, mats) {
   const baseYaw = Math.atan2(-(neutralFoot.z - hipPos.z), neutralFoot.x - hipPos.x);
   const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
+  // Zwischenspeicher der Bodenbegrenzung: Bei unveränderter Stellung wird die
+  // gefundene Knie-Korrektur direkt wieder angewendet, ohne die Suche zu wiederholen.
+  let clampKey = '';
+  let clampSteps = 0;
+
   const leg = {
     id, legRoot, hipJoint, upperLeg, kneeJoint, lowerLeg, ankleJoint, foot,
     hipPos: hipPos.clone(),
@@ -111,17 +136,36 @@ export function createLeg(id, hipPos, neutralFoot, mats) {
       if (legState.manual) {
         // Hip Rotation = horizontale Hüftdrehung relativ zur Beinachse;
         // hipPitch/knee/ankle kommen nahtlos aus der letzten IK-Pose.
+        foot.quaternion.identity();
         hipJoint.rotation.y = baseYaw + legState.hip * DEG;
         hipJoint.rotation.z = (legState.hipPitch ?? 96) * DEG;
         kneeJoint.rotation.z = legState.knee * DEG;
         ankleJoint.rotation.z = legState.ankle * DEG;
+        const key = [legState.hip, legState.hipPitch ?? 96, legState.knee, legState.ankle,
+          bodyGroup.position.y.toFixed(3), bodyGroup.rotation.x.toFixed(3), bodyGroup.rotation.z.toFixed(3)].join('|');
+        if (key === clampKey) {
+          kneeJoint.rotation.z -= clampSteps * 2 * DEG;
+        } else {
+          clampKey = key;
+          clampSteps = 0;
+          foot.updateWorldMatrix(true, true);
+          // Bodenbegrenzung: Handbetrieb darf das Pad nicht durch den Boden ziehen.
+          // Knie schrittweise weiter beugen, bis das Pad den Boden wieder erreicht.
+          while (clampSteps < 24 && objectMinY(foot) < 0.005) {
+            kneeJoint.rotation.z -= 2 * DEG;
+            clampSteps++;
+            foot.updateWorldMatrix(true, true);
+          }
+        }
         foot.getWorldPosition(_tmp);
-        legState.footWorld = { x: _tmp.x, y: _tmp.y, z: _tmp.z };
-        legState.footLift = Math.max(0, _tmp.y);
+        legState.footWorld = { x: _tmp.x, y: _tmp.y - FOOT_DROP, z: _tmp.z };
+        legState.footLift = Math.max(0, Math.min(2, _tmp.y - FOOT_DROP));
         return;
       }
       // Ziel in den Körperraum holen, dann in die Beinebene zerlegen.
+      // Zielpunkt ist die Pad-Unterseite: der Knöchel muss FOOT_DROP darüber liegen.
       _footBody.copy(footWorldTarget);
+      _footBody.y += FOOT_DROP;
       bodyGroup.worldToLocal(_footBody);
       _rel.copy(_footBody).sub(leg.hipPos);
       const horiz = Math.hypot(_rel.x, _rel.z);
@@ -143,6 +187,23 @@ export function createLeg(id, hipPos, neutralFoot, mats) {
       kneeJoint.rotation.z = -(Math.PI - kneeInterior); // Unterschenkel zurück zum Fuß
       // Fußpad waagrecht halten: Knöchel gleicht beide Winkel aus.
       ankleJoint.rotation.z = -(hipJoint.rotation.z + kneeJoint.rotation.z);
+      // Pad in der Welt waagrecht ausrichten (Zehe nach außen zum Fußziel):
+      // der 1-DOF-Knöchel kann Körper-Pitch/Roll nicht allein ausgleichen, sonst
+      // taucht eine Pad-Ecke in den Boden. Die Knöchelposition bleibt unverändert.
+      legRoot.getWorldPosition(_hipW);
+      foot.getWorldPosition(_tmp);
+      _dir.subVectors(_tmp, _hipW); _dir.y = 0;
+      if (_dir.lengthSq() > 1e-8) {
+        _dir.normalize();
+        _za.copy(_dir).multiplyScalar(-1);
+        _xa.crossVectors(UP_AXIS, _za).normalize();
+        _ya.crossVectors(_za, _xa);
+        _m4.makeBasis(_xa, _ya, _za);
+        _qDesired.setFromRotationMatrix(_m4);
+        ankleJoint.getWorldQuaternion(_q);
+        _q.invert();
+        foot.quaternion.copy(_q).multiply(_qDesired);
+      }
       // Aktuelle Gelenkwinkel zurückschreiben: Sektion-4-Slider zeigen die
       // echte Pose und der Wechsel auf manuelle Steuerung springt nicht.
       legState.hip = angleDiff(hipJoint.rotation.y, baseYaw) / DEG;
@@ -150,8 +211,8 @@ export function createLeg(id, hipPos, neutralFoot, mats) {
       legState.knee = kneeJoint.rotation.z / DEG;
       legState.ankle = ankleJoint.rotation.z / DEG;
       foot.getWorldPosition(_tmp);
-      legState.footWorld = { x: _tmp.x, y: _tmp.y, z: _tmp.z };
-      legState.footLift = Math.max(0, Math.min(2, _tmp.y));
+      legState.footWorld = { x: _tmp.x, y: _tmp.y - FOOT_DROP, z: _tmp.z };
+      legState.footLift = Math.max(0, Math.min(2, _tmp.y - FOOT_DROP));
     },
   };
   return leg;

@@ -23,7 +23,7 @@ const env = createEnvironment(createEnvironmentMaterials(mats));
 const arm = createArm(mats);
 const sensors = createSensors(mats);
 const droneApi = createDrone(mats);
-const robot = createRobot(mats, { arm, sensors, droneDock: droneApi.dock });
+const robot = createRobot(mats, { arm, sensors, droneDock: droneApi.dock, debris: env.debris });
 
 scene3d.scene.add(env.group);
 scene3d.scene.add(robot.robotRoot);
@@ -62,9 +62,16 @@ function applyTheme(theme) {
 }
 
 let controls = null;
+// Fallzustand des Trümmerstücks (Schwerkraft nach Loslassen/Not-Aus).
+let debrisFalling = false;
+let debrisFallV = 0;
+let wasGrabbed = false;
 function onReset() {
   resetState(state);
   state._gaitActive = false;
+  debrisFalling = false;
+  debrisFallV = 0;
+  wasGrabbed = false;
   env.debris.position.copy(DEBRIS_HOME);
   env.debris.rotation.set(0, 0, 0);
   env.setZoneHighlight(null);
@@ -72,12 +79,19 @@ function onReset() {
   addLog(state, 'ARES EMBER initialized – Simulation zurückgesetzt');
 }
 
-controls = bindControls(state, { materials: mats, env, drone: droneApi, debris: env.debris, onReset });
+controls = bindControls(state, { materials: mats, env, drone: droneApi, debris: env.debris, body: robot.bodyGroup, onReset });
 const minimap = createMinimap(document.getElementById('minimap'));
 const _dockV = new THREE.Vector3();
 const telemetry = createTelemetry(state, {
+  debris: env.debris,
   minimap: { draw: (s) => minimap.draw(s, { debris: env.debris, dronePos: droneApi.drone.position }) },
-  onTick: () => { if (!controls) return; controls.syncButtons(); if (!state.legs[state.selectedLeg].manual) controls.syncLegSliders(); },
+  onTick: () => {
+    if (!controls) return;
+    controls.syncButtons();
+    if (!state.legs[state.selectedLeg].manual) controls.syncLegSliders();
+    // Autonomous dreht den Kopf laufend selbsttätig lenken – Regler mitführen.
+    if (state.autonomous && state.powered) controls.syncHeadSliders();
+  },
 });
 
 addLog(state, 'ARES EMBER initialized');
@@ -94,6 +108,9 @@ for (const btn of document.querySelectorAll('.mobile-tabs .btn')) {
 let last = performance.now();
 let syncCounter = 0;
 let firstFrame = true;
+// Kamera-Folgen: Orbit-Ziel bleibt beim Roboter, statt dass er aus dem Bild läuft.
+let prevCamX = null;
+let prevCamZ = null;
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -110,11 +127,49 @@ function frame(now) {
   const info = robot.update(state, dt);
   state._gaitActive = !!info.gaitActive;
 
+  if (prevCamX !== null) {
+    const dx = state.robot.x - prevCamX;
+    const dz = state.robot.z - prevCamZ;
+    if (dx !== 0 || dz !== 0) {
+      scene3d.camera.position.x += dx;
+      scene3d.camera.position.z += dz;
+      scene3d.controls.target.x += dx;
+      scene3d.controls.target.z += dz;
+    }
+  }
+  prevCamX = state.robot.x;
+  prevCamZ = state.robot.z;
+
   arm.update(state, dt);
   if (state.arm.grabbed) {
     const cw = arm.clawWorld();
-    env.debris.position.set(cw.x, Math.max(0.18, cw.y - 0.08), cw.z);
-    env.debris.rotation.y = state.robot.heading * Math.PI / 180;
+    env.debris.position.set(cw.x, Math.max(DEBRIS_HOME.y, cw.y - 0.05), cw.z);
+    env.debris.rotation.y = state.robot.heading * Math.PI / 180 + robot.bodyGroup.rotation.y;
+    debrisFalling = false;
+    debrisFallV = 0;
+    wasGrabbed = true;
+  } else {
+    if (wasGrabbed && env.debris.position.y > DEBRIS_HOME.y + 0.001) {
+      debrisFalling = true;
+      debrisFallV = 0;
+    }
+    wasGrabbed = false;
+    if (debrisFalling) {
+      // Fall in kleinen Teilschritten rechnen, damit er auch bei niedriger
+      // Bildrate nicht in einem Sprung auf dem Boden landet.
+      let rest = dt;
+      while (rest > 0 && debrisFalling) {
+        const h = Math.min(0.02, rest);
+        rest -= h;
+        debrisFallV -= 9.81 * h;
+        env.debris.position.y += debrisFallV * h;
+        if (env.debris.position.y <= DEBRIS_HOME.y) {
+          env.debris.position.y = DEBRIS_HOME.y;
+          debrisFalling = false;
+          debrisFallV = 0;
+        }
+      }
+    }
   }
   sensors.update(state, state.elapsed, env);
 

@@ -1,8 +1,54 @@
 import * as THREE from 'three';
+import { objectMinY } from './leg.js';
 
 const DEG = Math.PI / 180;
 export const ARM_L1 = 0.5;
 export const ARM_L2 = 0.45;
+// Arm-Wurzel im Körperraum und Handgelenk→Greifpunkt-Länge (einzige FK-Quelle,
+// auch für die Kollisionsprüfung in robotBuilder genutzt).
+export const ARM_ROOT = [0.18, 0.02, -0.76];
+export const ARM_L3 = 0.24;
+// Vorwärtskinematik in Körperkoordinaten: [Wurzel, Ellbogen, Handgelenk, Handmitte, FingerspitzeL, FingerspitzeR].
+// Segmente liegen in der Armebene (Blickrichtung -Z, um yawSwing geschwenkt).
+export function armLocalPoints(a) {
+  const yaw = a.yawSwing || 0;
+  const ux = -Math.sin(yaw);
+  const uz = -Math.cos(yaw);
+  const segs = [
+    { ang: a.shoulder, len: ARM_L1 },
+    { ang: a.shoulder + a.elbow, len: ARM_L2 },
+    { ang: a.shoulder + a.elbow + a.wrist, len: ARM_L3 },
+  ];
+  const pts = [[...ARM_ROOT]];
+  let cur = pts[0].slice();
+  for (const { ang, len } of segs) {
+    const t = ang * DEG;
+    cur = [cur[0] + ux * Math.sin(t) * len, cur[1] - Math.cos(t) * len, cur[2] + uz * Math.sin(t) * len];
+    pts.push(cur.slice());
+  }
+  // Fingerspitzen aus der echten Klaue-Geometrie: Fingergruppe bei Palm-lokal
+  // (0,-0,12,±0,055), Spitze bei (0,-0,245,±0,04), um die Palm-X-Achse um
+  // worksheet ±spread gedreht (spread = 0,1 + clawOpen*0,52 wie in update()).
+  // Palm-lokal -Y = Palm-Richtung, Palm-lokal Z = Ebenen-Normale (-uz, 0, ux).
+  const palmDir = [pts[3][0] - pts[2][0], pts[3][1] - pts[2][1], pts[3][2] - pts[2][2]];
+  const pl = Math.hypot(...palmDir) || 1;
+  const pd = palmDir.map((v) => v / pl);
+  const nx = -uz;
+  const nz = ux;
+  const spread = 0.1 + (a.clawOpen ?? 0.7) * 0.52;
+  const along = 0.245 * Math.cos(spread) + 0.04 * Math.sin(spread);
+  const latBase = -0.245 * Math.sin(spread) + 0.04 * Math.cos(spread);
+  const tipFor = (sideSign) => {
+    const lat = sideSign * latBase;
+    const wrist = pts[2];
+    return [
+      wrist[0] + pd[0] * along + nx * lat,
+      wrist[1] + pd[1] * along,
+      wrist[2] + pd[2] * along + nz * lat,
+    ];
+  };
+  return [...pts, tipFor(-1), tipFor(1)];
+}
 
 // Front-Greifarm: armRoot -> shoulderJoint -> upperArm -> elbowJoint -> forearm
 // -> wristJoint -> Handteller -> zwei Finger.
@@ -11,7 +57,7 @@ export const ARM_L2 = 0.45;
 export function createArm(mats) {
   const root = new THREE.Group();
   root.name = 'armRoot';
-  root.position.set(0.18, 0.02, -0.76);
+  root.position.set(...ARM_ROOT);
   root.rotation.y = Math.PI / 2;
 
   const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.16, 18), mats.darkSteel);
@@ -104,6 +150,11 @@ export function createArm(mats) {
   palm.add(clawTip);
 
   const _v = new THREE.Vector3();
+  // Zwischenspeicher der Bodenbegrenzung: Bei unveränderter Stellung wird die
+  // gefundene Schulter-Korrektur direkt wieder angewendet (keine Suche je Bild).
+  let clampKey = '';
+  let clampSteps = 0;
+  let clampSign = 1;
 
   return {
     root, shoulderJoint, elbowJoint, wristJoint, fingerL, fingerR, clawTip,
@@ -119,24 +170,77 @@ export function createArm(mats) {
       const spread = 0.1 + a.clawOpen * 0.52;
       fingerL.rotation.x = -spread;
       fingerR.rotation.x = spread;
+      // Bodenbegrenzung für den ganzen Arm (Ober-/Unterarm, Hand, Finger):
+      // Schulter vom Abwärts-Ziel wegschwenken, bis kein Armteil unter dem Boden ist.
+      // Höhenlage hängt an Körperhöhe/-neigung – alles im Schlüssel, sonst wird neu gesucht.
+      const key = [a.shoulder, a.elbow, a.wrist, (a.yawSwing || 0).toFixed(3), a.clawOpen.toFixed(2),
+        state.body.height, state.body.pitch, state.body.roll].join('|');
+      if (key === clampKey) {
+        shoulderJoint.rotation.z += clampSign * clampSteps * 2 * DEG;
+      } else {
+        clampKey = key;
+        clampSteps = 0;
+        root.updateWorldMatrix(true, true);
+        if (objectMinY(root) < 0.03) {
+          // Beide Richtungen suchen (bis 180°): In niedriger Pose zeigt nur eine
+          // Richtung heraus aus dem Boden; die alte Ein-Richtungs-Suche gab auf.
+          const baseRot = shoulderJoint.rotation.z;
+          const tryDir = (sign) => {
+            shoulderJoint.rotation.z = baseRot;
+            root.updateWorldMatrix(true, true);
+            let steps = 0;
+            while (steps < 90 && objectMinY(root) < 0.03) {
+              shoulderJoint.rotation.z += sign * 2 * DEG;
+              steps++;
+              root.updateWorldMatrix(true, true);
+            }
+            return objectMinY(root) >= 0.03 ? steps : -1;
+          };
+          const sign1 = baseRot >= 0 ? 1 : -1;
+          let found = tryDir(sign1);
+          if (found >= 0) {
+            clampSign = sign1;
+            clampSteps = found;
+          } else {
+            found = tryDir(-sign1);
+            if (found >= 0) {
+              clampSign = -sign1;
+              clampSteps = found;
+            } else {
+              shoulderJoint.rotation.z = baseRot + sign1 * 90 * 2 * DEG;
+              clampSign = sign1;
+              clampSteps = 90;
+            }
+          }
+        }
+      }
     },
     clawWorld() {
       clawTip.getWorldPosition(_v);
       return _v;
+    },
+    // FK-Punkte in Körperkoordinaten (eine Quelle, s. armLocalPoints oben).
+    points(state) {
+      return armLocalPoints(state.arm);
     },
   };
 }
 
 // ---- Greif-Demo-Choreografie (Anfahren, Schließen, Heben, Ablegen, Öffnen) ----
 const DEMO_DURATION = 7.2;
+// Griffpose so gerechnet, dass der Greifpunkt (clawTip) bei der Standard-Körperhöhe
+// genau am Trümmerstück liegt: Armebene auf das Stück ausgerichtet (yaw ±0,77),
+// Kontaktpunkt 0,96 m vor der Schulter und 0,47 m darunter, Ellbogen -44°.
+// Dadurch schließt die Klaue um das Stück, statt es per Sprung an den Greifpunkt
+// zu ziehen; die Ablegepose senkt das Stück wieder auf den Boden ab.
 const KEYS = [
   // t, shoulder, elbow, wrist, clawOpen, yawSwing
-  [1.4, 78, -28, 35, 1.0, -0.55],
-  [2.2, 78, -28, 35, 0.12, -0.55],
-  [3.4, 95, -35, 25, 0.12, -0.55],
-  [4.6, 90, -30, 20, 0.12, 0.55],
-  [5.5, 75, -25, 30, 0.12, 0.55],
-  [6.1, 78, -28, 35, 1.0, 0.55],
+  [1.4, 93, -44, -20, 1.0, -0.77],
+  [2.2, 93, -44, -20, 0.12, -0.77],
+  [3.4, 110, -70, 40, 0.12, -0.77],
+  [4.6, 110, -70, 40, 0.12, 0.77],
+  [5.5, 93, -44, -20, 0.12, 0.77],
+  [6.1, 93, -44, -20, 1.0, 0.77],
   [7.2, null, null, null, null, 0], // Rückkehr zur Startpose
 ];
 
@@ -146,7 +250,6 @@ export function startGrabDemo(state) {
   a.grabFrom = { shoulder: a.shoulder, elbow: a.elbow, wrist: a.wrist, clawOpen: a.clawOpen, yawSwing: a.yawSwing || 0 };
   a.grabDemo = 0;
   a.grabPhase = 'Anfahren';
-  a.clawOpen = 1;
   a.clawTarget = 1;
   return true;
 }

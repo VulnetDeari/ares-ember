@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { TARGET_POS } from '../environment.js';
 
 const DEG = Math.PI / 180;
+const _headPos = new THREE.Vector3();
+const _headQuat = new THREE.Quaternion();
 
 // Sensorkopf (Yaw/Pitch mit Linse, Lidar-Puck, Thermal-Optik, Suchscheinwerfer),
 // teleskopischer Kameramast, Lidar-/Thermal-/Suchlicht-Visualisierungen
@@ -148,6 +150,17 @@ export function createSensors(mats) {
       const conesOn = on && state.showSensorCones;
       lidarGroup.visible = on && s.lidar && conesOn;
       if (lidarGroup.visible) {
+        // Scan-Ebene waagrecht zur Welt ausrichten (Kopf-/Körperneigung steckt
+        // nicht im Ring) und die Tiefe so begrenzen, dass der Ring oberhalb
+        // des Bodens bleibt – sonst taucht er bei Kriechpose/Kopfneigung ab.
+        head.getWorldPosition(_headPos);
+        head.getWorldQuaternion(_headQuat);
+        lidarGroup.quaternion.copy(_headQuat.invert());
+        const sweepWorldY = Math.max(0.06, _headPos.y - 0.66);
+        const depth = Math.max(0.18, _headPos.y - sweepWorldY);
+        cone.scale.y = depth / 0.85;
+        cone.position.y = -depth / 2;
+        sweepGroup.position.y = -depth;
         sweepGroup.rotation.y = t * 2.4;
         lidarSpin.rotation.y = t * 5;
         coneMat.opacity = 0.11 + Math.sin(t * 3) * 0.03;

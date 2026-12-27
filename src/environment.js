@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 export const TARGET_POS = new THREE.Vector3(-1.9, 0, -4.3);
-export const DEBRIS_HOME = new THREE.Vector3(0.85, 0.18, -1.45);
+export const DEBRIS_HOME = new THREE.Vector3(0.85, 0.15, -1.45);
 // [x, Größe, z, Drehung] – wird auch von der 2D-Minimap genutzt.
 export const BLOCK_SPOTS = [
   [-3.4, 0.45, -2.2, 0.4], [-3.9, 0.3, -1.4, 1.1], [3.2, 0.5, -2.8, 0.7],
@@ -9,6 +9,33 @@ export const BLOCK_SPOTS = [
   [-1.2, 0.28, -5.2, 0.9], [1.8, 0.3, -4.6, 0.3], [-4.2, 0.6, 0.8, 1.7],
   [4.3, 0.55, 0.6, 2.4], [0.4, 0.26, 4.4, 0.5], [-2.4, 0.32, 4.2, 1.2],
 ];
+
+// Kollisions-Geometrie (EINE Quelle für Rumpf, Arm, Beine und Füße):
+// Alle Hindernisse als gedrehte Rechtecke (OBB) in der XZ-Ebene mit Höhenbereich
+// [bottom, top] in Y. Das Trümmerstück kommt dynamisch dazu (Pose aus der Szene).
+export const BEAM_DEFS = [
+  [-2.8, -3.4, 0.5], [-3.6, 2.9, -0.9], [-1.6, -3.9, 1.25],
+];
+const obb = (x, z, rot, hx, hz, bottom, top) => ({ x, z, rot, hx, hz, bottom, top });
+export const COLLIDERS = {
+  obbs: [
+    // Betonblöcke: Box s*1,7 × s × s*1,3 (halbe Ausdehnung + 1 cm Marge).
+    ...BLOCK_SPOTS.map(([x, s, z, r]) => obb(x, z, r, s * 0.85 + 0.01, s * 0.65 + 0.01, 0, s)),
+    // Betonsplitter je Block: Box s*0,8 × s*0,5 × s*0,7, versetzt wie im Mesh-Aufbau.
+    ...BLOCK_SPOTS.map(([x, s, z, r]) => obb(x + s * 0.7, z + s * 0.5, r + 0.7, s * 0.4 + 0.01, s * 0.35 + 0.01, 0, s * 0.5)),
+    // Stahlträger: 0,22 m breit, 3,2 m lang entlang lokaler Z-Achse, Oberkante 0,325 m.
+    ...BEAM_DEFS.map(([x, z, rot]) => obb(x, z, rot, 0.12, 1.6, 0, 0.325)),
+    // Warnabsperrung: Planke (Y 0,61–0,89) + zwei Pfosten (Y 0–0,9).
+    obb(3.2, -0.6, -0.5, 1.1, 0.05, 0.61, 0.89),
+    ...[-0.9, 0.9].map((dx) => obb(3.2 + dx * Math.cos(-0.5), -0.6 - dx * Math.sin(-0.5), -0.5, 0.06, 0.06, 0, 0.9)),
+    // Tunnelwand mit Öffnung geschlossen (Schwelle/Pfeiler blockieren den Rumpf).
+    obb(-1.9, -5.6, 0, 2.0, 0.35, 0, 3.3),
+  ],
+  // Trümmerstück: halbe Ausdehnung der Box 0,36 × 0,34 (+1 cm), Pose dynamisch.
+  debris: { hx: 0.19, hz: 0.18 },
+  // Tunnel-Grenzen für die Drohnen-Freihöhe (gleiche Wand wie oben).
+  tunnel: { minX: -3.9, maxX: 0.1, minZ: -5.95, maxZ: -5.25, top: 3.3 },
+};
 
 function beam(mats) {
   const g = new THREE.Group();
@@ -76,9 +103,9 @@ export function createEnvironment(mats) {
   }
 
   // Stahlträger
-  const b1 = beam(mats); b1.position.set(-2.8, 0.16, -3.4); b1.rotation.y = 0.5; group.add(b1);
-  const b2 = beam(mats); b2.position.set(-3.6, 0.16, 2.9); b2.rotation.y = -0.9; group.add(b2);
-  const b3 = beam(mats); b3.position.set(-1.6, 0.16, -3.9); b3.rotation.y = 1.25; group.add(b3);
+  for (const [bx, bz, rot] of BEAM_DEFS) {
+    const b = beam(mats); b.position.set(bx, 0.16, bz); b.rotation.y = rot; group.add(b);
+  }
 
   // Tunnel-/Wandöffnung hinten links, dunkles Inneres
   const tunnel = new THREE.Group();
